@@ -145,7 +145,49 @@ async function migrateLocalStorageToIndexedDB(databaseItems) {
     markMigrationComplete();
     return getAllItems();
 }
+// Кроки 3 і 11: Задокументуйте три hash-маршрути перед описом їхніх view.
+const routes = [
+    { path: '/', view: 'notes-list' },
+    { path: '/notes/:id', view: 'note-detail' },
+    { path: '/new', view: 'new-note' }
+];
+
+// Крок 4: Зіставте шлях із таблицею маршрутів і дістаньте параметр id.
+function matchRoute(path) {
+    const pathParts = path.split('/').filter(Boolean);
+
+    for (const route of routes) {
+        const routeParts = route.path.split('/').filter(Boolean);
+        if (routeParts.length !== pathParts.length) continue;
+
+        const params = {};
+        const isMatch = routeParts.every((part, index) => {
+            if (part.startsWith(':')) {
+                try {
+                    params[part.slice(1)] = decodeURIComponent(pathParts[index]);
+                } catch {
+                    params[part.slice(1)] = pathParts[index];
+                }
+                return true;
+            }
+            return part === pathParts[index];
+        });
+
+        if (isMatch) return { view: route.view, params };
+    }
+
+    return null;
+}
+
+// Крок 1: Використовуйте hash-маршрути, щоб навігація працювала без серверного fallback.
+function getHashPath() {
+    return window.location.hash.slice(1) || '/';
+}
+
 function App() {
+    // Крок 2: Відображайте активну сторінку в спільному React-контейнері.
+    const [path, setPath] = React.useState(getHashPath);
+    const route = matchRoute(path);
     const [notes, setNotes] = React.useState([]);
     const [loading, setLoading] = React.useState(true);
     const [error, setError] = React.useState('');
@@ -222,6 +264,34 @@ function App() {
         loadData();
     }, [loadData]);
 
+    React.useEffect(() => {
+        // Крок 6: Перехоплюйте кліки внутрішніх посилань і змінюйте hash без перезавантаження.
+        function handleNavigationClick(event) {
+            const link = event.target.closest('a[data-link]');
+            if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            window.location.hash = link.getAttribute('href');
+        }
+
+        // Кроки 7 і 10: hashchange оновлює React-сторінку для навігації та кнопок браузера.
+        function handleHashChange() {
+            const nextPath = getHashPath();
+            if (nextPath === '/new') {
+                setEditingId(null);
+                setTitle('');
+                setText('');
+            }
+            setPath(nextPath);
+        }
+
+        document.addEventListener('click', handleNavigationClick);
+        window.addEventListener('hashchange', handleHashChange);
+        return () => {
+            document.removeEventListener('click', handleNavigationClick);
+            window.removeEventListener('hashchange', handleHashChange);
+        };
+    }, []);
+
     function createId() {
         return window.crypto?.randomUUID?.() ?? `note-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     }
@@ -264,12 +334,13 @@ function App() {
         setTitle('');
         setText('');
         setEditingId(null);
+        if (editingId === null) window.location.hash = `#/notes/${encodeURIComponent(note.id)}`;
     }
     function handleEdit(note) {
         setEditingId(note.id);
         setTitle(note.title);
         setText(note.text);
-        formSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+        window.location.hash = `#/notes/${encodeURIComponent(note.id)}`;
     }
     async function handleDelete(noteId) {
         const nextNotes = notes.filter((note) => note.id !== noteId);
@@ -281,87 +352,98 @@ function App() {
         }
     }
 
-    // Крок 6: Зв’яжіть колір лічильника з реальною довжиною тексту у формі.
     const nearLimit = text.length >= 270;
+
+    const selectedNote = route?.view === 'note-detail'
+        ? notes.find((note) => String(note.id) === route.params.id)
+        : null;
+    const isEditingSelectedNote = selectedNote && editingId !== null && String(editingId) === String(selectedNote.id);
+
+    // Крок 5: Повторно використовуйте React-відображення та завантажені нотатки.
+    function renderNoteForm() {
+        return (
+            <section className="section" id="new" ref={formSectionRef}>
+                <h2 className="section-title">{editingId === null ?
+                    '\u041d\u043e\u0432\u0430 \u043d\u043e\u0442\u0430\u0442\u043a\u0430' : '\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438 \u043d\u043e\u0442\u0430\u0442\u043a\u0443'}</h2>
+                <form className="form" onSubmit={handleSubmit}>
+                    <label htmlFor="title" className="form-label">{'\u0417\u0430\u0433\u043e\u043b\u043e\u0432\u043e\u043a:'}</label>
+                    <input id="title" className="form-input" value={title} onChange={(event) => setTitle(event.target.value)} required />
+                    <label htmlFor="text" className="form-label">{'\u0422\u0435\u043a\u0441\u0442 (\u0434\u043e 300 \u0441\u0438\u043c\u0432\u043e\u043b\u0456\u0432):'}</label>
+                    <textarea id="text" className={`form-input form-textarea${nearLimit ? ' near-limit' : ''}`} value={text} onChange={(event) =>
+                        setText(event.target.value.slice(0, 300))} maxLength={300} required aria-describedby="text-counter" />
+                    <p id="text-counter" className={`character-counter${nearLimit ? ' near-limit' : ''}`} aria-live="polite">{text.length} / 300 {'\u0441\u0438\u043c\u0432\u043e\u043b\u0456\u0432'}</p>
+                    <div className="form-actions">
+                        <button type="submit" className="form-button" disabled={saving}>{saving ? '\u0417\u0431\u0435\u0440\u0435\u0436\u0435\u043d\u043d\u044f...' : editingId === null ?
+                            '\u0414\u043e\u0434\u0430\u0442\u0438 \u043d\u043e\u0442\u0430\u0442\u043a\u0443' : '\u0417\u0431\u0435\u0440\u0435\u0433\u0442\u0438 \u0437\u043c\u0456\u043d\u0438'}</button>
+                        <button type="button" className="form-button form-button--secondary" onClick={() => {
+                            setEditingId(null);
+                            setTitle('');
+                            setText('');
+                            window.location.hash = selectedNote ? `#/notes/${encodeURIComponent(selectedNote.id)}` : '#/';
+                        }}>{'\u0421\u043a\u0430\u0441\u0443\u0432\u0430\u0442\u0438'}</button>
+                    </div>
+                </form>
+            </section>
+        );
+    }
 
     return (
         <>
             <header className="header">
-                <h1 className="header-title">Менеджер нотаток</h1>
+                <h1 className="header-title">{'\u041c\u0435\u043d\u0435\u0434\u0436\u0435\u0440 \u043d\u043e\u0442\u0430\u0442\u043e\u043a'}</h1>
                 <nav className="nav">
-                    <a href="#new" className="nav-link">Нова нотатка</a>
-                    <a href="#list" className="nav-link">Мої нотатки</a>
+                    <a href="#/" className="nav-link" data-link>{'\u041c\u043e\u0457 \u043d\u043e\u0442\u0430\u0442\u043a\u0438'}</a>
+                    <a href="#/new" className="nav-link" data-link>{'\u041d\u043e\u0432\u0430 \u043d\u043e\u0442\u0430\u0442\u043a\u0430'}</a>
                 </nav>
             </header>
-
             <div className="layout-wrapper">
-                <main className="main">
-                    <section className="section" id="new" ref={formSectionRef}>
-                        <h2 className="section-title">{editingId === null ? 'Нова нотатка' : 'Редагувати нотатку'}</h2>
-                        <form className="form" onSubmit={handleSubmit}>
-                            <label htmlFor="title" className="form-label">Заголовок:</label>
-                            <input id="title" className="form-input" value={title} onChange={(event) => setTitle(event.target.value)} required />
-                            <label htmlFor="text" className="form-label">Текст (до 300 символів):</label>
-                            <textarea
-                                id="text"
-                                className={`form-input form-textarea${nearLimit ? ' near-limit' : ''}`}
-                                value={text}
-                                onChange={(event) => setText(event.target.value.slice(0, 300))}
-                                maxLength={300}
-                                required
-                                aria-describedby="text-counter"
-                            />
-                            <p id="text-counter" className={`character-counter${nearLimit ? ' near-limit' : ''}`} aria-live="polite">
-                                {text.length} / 300 символів
-                            </p>
-                            <div className="form-actions">
-                                <button type="submit" className="form-button" disabled={saving}>
-                                    {saving ? 'Збереження…' : editingId === null ? 'Додати нотатку' : 'Зберегти зміни'}
-                                </button>
-                                {editingId !== null && (
-                                    <button type="button" className="form-button form-button--secondary" onClick={() => { setEditingId(null); setTitle(''); setText(''); }}>
-                                        Скасувати
-                                    </button>
-                                )}
+                <main className="main" id="app-page">
+                    {/* Крок 5: Відображайте відповідну сторінку React із наявними даними нотаток. */}
+                    {route?.view === 'new-note' && renderNoteForm()}
+                    {route?.view === 'notes-list' && (
+                        <section className="section">
+                            <h2 className="section-title">{'\u041c\u043e\u0457 \u043d\u043e\u0442\u0430\u0442\u043a\u0438'}</h2>
+                            {loading && <p className="loading-indicator" role="status">{'\u0417\u0430\u0432\u0430\u043d\u0442\u0430\u0436\u0435\u043d\u043d\u044f \u043d\u043e\u0442\u0430\u0442\u043e\u043a...'}</p>}
+                            {error && <div className="notes-error" role="alert"><p>{error}</p><button type="button" className="form-button" onClick={loadData} disabled={loading}>{'\u041e\u043d\u043e\u0432\u0438\u0442\u0438'}</button></div>}
+                            {storageWarning && <p className="storage-warning" role="status">{storageWarning}</p>}
+                            <p className="notes-count">{'\u041a\u0456\u043b\u044c\u043a\u0456\u0441\u0442\u044c \u043d\u043e\u0442\u0430\u0442\u043e\u043a'}: {notes.length}</p>
+                            <div className="cards-container" id="notes-list">
+                                {notes.map((note) => <NoteCard key={note.id} note={note} disabled={saving} onEdit={handleEdit} onDelete={handleDelete} />)}
                             </div>
-                        </form>
-                    </section>
-
-                    <section className="section" id="list">
-                        <h2 className="section-title">Мої нотатки</h2>
-                        {loading && <p className="loading-indicator" role="status">Завантаження нотаток…</p>}
-                        {error && (
-                            <div className="notes-error" role="alert">
-                                <p>{error}</p>
-                                <button type="button" className="form-button" onClick={loadData} disabled={loading}>Оновити</button>
-                            </div>
-                        )}
-                        {storageWarning && <p className="storage-warning" role="status">{storageWarning}</p>}
-                        <p className="notes-count">Кількість нотаток: {notes.length}</p>
-                        <div className="cards-container" id="notes-list">
-                            {/* Крок 4: Відображайте збережені нотатки з актуального масиву застосунку. */}
-                            {notes.map((note) => (
-                                <NoteCard
-                                    key={note.id}
-                                    note={note}
-                                    disabled={saving}
-                                    onEdit={handleEdit}
-                                    onDelete={handleDelete}
-                                />
-                            ))}
-                        </div>
-                    </section>
+                        </section>
+                    )}
+                    {route?.view === 'note-detail' && selectedNote && !isEditingSelectedNote && (
+                        <section className="section">
+                            {/* Крок 8: Знайдіть нотатку за id і покажіть лише її деталі. */}
+                            <article className="note-card note-card--full">
+                                <h2 className="note-title">{selectedNote.title}</h2>
+                                <p className="note-text">{selectedNote.text}</p>
+                                <div className="note-actions">
+                                    <button type="button" className="form-button" onClick={() => handleEdit(selectedNote)}>{'\u0420\u0435\u0434\u0430\u0433\u0443\u0432\u0430\u0442\u0438'}</button>
+                                    <button type="button" className="form-button form-button--danger" onClick={async () => {
+                                        await handleDelete(selectedNote.id);
+                                        window.location.hash = '#/';
+                                    }} disabled={saving}>{'\u0412\u0438\u0434\u0430\u043b\u0438\u0442\u0438'}</button>
+                                    <a className="form-button form-button--secondary" href="#/" data-link>{'\u0414\u043e \u0441\u043f\u0438\u0441\u043a\u0443'}</a>
+                                </div>
+                            </article>
+                        </section>
+                    )}
+                    {route?.view === 'note-detail' && selectedNote && isEditingSelectedNote && renderNoteForm()}
+                    {/* Крок 9: Покажіть сторінку помилки, якщо маршрут або id не знайдено. */}
+                    {(!route || (route.view === 'note-detail' && !loading && !selectedNote)) && (
+                        <section className="section">
+                            <h2 className="section-title">{'\u0421\u0442\u043e\u0440\u0456\u043d\u043a\u0443 \u043d\u0435 \u0437\u043d\u0430\u0439\u0434\u0435\u043d\u043e'}</h2>
+                            <a className="nav-link" href="#/" data-link>{'\u041f\u043e\u0432\u0435\u0440\u043d\u0443\u0442\u0438\u0441\u044f \u0434\u043e \u043d\u043e\u0442\u0430\u0442\u043e\u043a'}</a>
+                        </section>
+                    )}
                 </main>
             </div>
-
-            <footer className="footer">
-                <p className="footer-text">Автор проєкту: Лаба Іван, 2026</p>
-            </footer>
+            <footer className="footer"><p className="footer-text">{'\u0410\u0432\u0442\u043e\u0440 \u043f\u0440\u043e\u0454\u043a\u0442\u0443: \u041b\u0430\u0431\u0430 \u0406\u0432\u0430\u043d, 2026'}</p></footer>
         </>
     );
 }
 function NoteCard({ note, disabled, onEdit, onDelete }) {
-    // Крок 6: Зберігайте стан розгортання локально в компоненті картки.
     const [expanded, setExpanded] = React.useState(false);
 
     return (
@@ -370,16 +452,15 @@ function NoteCard({ note, disabled, onEdit, onDelete }) {
             <p className={`note-text note-text--expandable${expanded ? ' is-expanded' : ''}`} aria-expanded={expanded}>
                 {note.text}
             </p>
-            {/* Крок 7: Дайте користувачу кнопку для перемикання розгорнутого стану. */}
             <button type="button" className="note-expand-button" onClick={() => setExpanded((value) => !value)}>
                 {expanded ? 'Згорнути' : 'Читати повністю'}
             </button>
             <div className="note-actions">
+                <a className="form-button form-button--secondary" href={`#/notes/${encodeURIComponent(note.id)}`} data-link>{'\u0414\u0435\u0442\u0430\u043b\u0456'}</a>
                 <button type="button" className="form-button" onClick={() => onEdit(note)} disabled={disabled}>Редагувати</button>
                 <button type="button" className="form-button form-button--danger" onClick={() => onDelete(note.id)} disabled={disabled}>Видалити</button>
             </div>
         </article>
     );
 }
-// Крок 9: Задокументуйте анімаційні зміни й збережіть їх описовим комітом.
 ReactDOM.createRoot(document.getElementById('root')).render(<App />);
